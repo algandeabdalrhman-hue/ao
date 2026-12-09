@@ -1,0 +1,2 @@
+      - name: Retarget to Rokori
+        run: python3 rokori_retarget.py
