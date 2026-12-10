@@ -25,9 +25,16 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          repository: rustudio-org/rustudio
+          ref: v0.10.2
+
+      - uses: actions/checkout@v5
+        with:
+          path: _ao
 
       - name: Retarget to Rokori
-        run: python3 rokori_retarget.py
+        run: python3 _ao/rokori_retarget.py
 
       - uses: dtolnay/rust-toolchain@stable
         with:
