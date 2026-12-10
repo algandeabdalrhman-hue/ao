@@ -90,10 +90,94 @@ replace_once(
 )
 
 # 2. content CDN
+# Rokori's installer takes its packages from https://dl.rokori.com/{version}-{package}.
 replace_once(
     "crates/rustudio-core/src/studio_content.rs",
     'const CDN: &str = "https://setup.rbxcdn.com";',
-    'const CDN: &str = "https://setup.rokori.com";',
+    'const CDN: &str = "https://dl.rokori.com";',
+)
+
+# Rokori names its Studio packages RokoriStudioVersion<N>-<package> (see
+# setup.rokori.com/files.json) instead of version-<hash>-<package>.
+for old, new in [
+    ('("content-textures2.zip", "content/textures")', '("content-textures.zip", "content/textures")'),
+    ('("content-textures3.zip", "PlatformContent/pc/textures")', '("platformcontent-textures.zip", "PlatformContent/pc/textures")'),
+    ('("content-terrain.zip", "PlatformContent/pc/terrain")', '("platformcontent-terrain.zip", "PlatformContent/pc/terrain")'),
+    ('("content-platform-fonts.zip", "PlatformContent/pc/fonts")', '("platformcontent-fonts.zip", "PlatformContent/pc/fonts")'),
+    ('("RobloxStudio.zip", "ReflectionMetadata.xml")', '("RobloxApp.zip", "ReflectionMetadata.xml")'),
+]:
+    replace_once("crates/rustudio-core/src/studio_content.rs", old, new)
+
+replace_once(
+    "crates/rustudio-core/src/studio_content.rs",
+    'const VERSION_URL: &str = "https://clientsettingscdn.roblox.com/v2/client-version/WindowsStudio64";\n',
+    '''#[allow(dead_code)]
+const VERSION_URL: &str = "https://clientsettingscdn.roblox.com/v2/client-version/WindowsStudio64";
+const FILES_URL: &str = "https://setup.roblox.com/files.json";
+const VERSION_PREFIX: &str = "RokoriStudioVersion";
+const VERSION_SUFFIX: &str = "-rbxPkgManifest.txt";
+''',
+)
+replace_once(
+    "crates/rustudio-core/src/studio_content.rs",
+    "fn studio_version(version: &str) -> Option<&str> {",
+    '''/// Highest `RokoriStudioVersion<N>` that has a package manifest in Rokori's
+/// `files.json` (`{"files":[{"name":...}]}`).
+#[cfg(not(target_arch = "wasm32"))]
+fn newest_studio_version(files_json: &[u8]) -> Result<String, String> {
+    let v: serde_json::Value = serde_json::from_slice(files_json).map_err(|e| format!("files.json: {e}"))?;
+    let files = v["files"].as_array().ok_or("files.json has no files list")?;
+    files
+        .iter()
+        .filter_map(|f| f["name"].as_str())
+        .filter_map(|n| n.strip_prefix(VERSION_PREFIX)?.strip_suffix(VERSION_SUFFIX)?.parse::<u32>().ok())
+        .max()
+        .map(|n| format!("{VERSION_PREFIX}{n}"))
+        .ok_or_else(|| "files.json lists no RokoriStudioVersion package manifest".to_string())
+}
+
+#[allow(dead_code)]
+fn studio_version(version: &str) -> Option<&str> {''',
+)
+replace_once(
+    "crates/rustudio-core/src/studio_content.rs",
+    '''    let v: serde_json::Value = serde_json::from_slice(&get(&agent, VERSION_URL, None)?)
+        .map_err(|e| format!("version answer: {e}"))?;
+    let version = v["clientVersionUpload"]
+        .as_str()
+        .and_then(studio_version)
+        .ok_or("version answer has no clientVersionUpload")?
+        .to_string();
+    progress(&format!("Studio {} ({version})", v["version"].as_str().unwrap_or("?")));
+''',
+    '''    let version = newest_studio_version(&get(&agent, FILES_URL, None)?)?;
+    progress(&format!("Studio {version}"));
+''',
+)
+with open("crates/rustudio-core/src/studio_content.rs", "a", encoding="utf-8", newline="") as fh:
+    fh.write('''
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod rokori_version_tests {
+    use super::newest_studio_version;
+
+    #[test]
+    fn picks_the_highest_studio_manifest() {
+        let json = br#"{"files":[{"name":"RokoriVersion900-rbxPkgManifest.txt"},{"name":"RokoriStudioVersion742-rbxPkgManifest.txt"},{"name":"RokoriStudioVersion743-rbxPkgManifest.txt"},{"name":"RokoriStudioVersion9-content-avatar.zip"}]}"#;
+        assert_eq!(newest_studio_version(json).unwrap(), "RokoriStudioVersion743");
+    }
+
+    #[test]
+    fn errors_without_a_studio_manifest() {
+        assert!(newest_studio_version(br#"{"files":[{"name":"Rokori.ipa"}]}"#).is_err());
+        assert!(newest_studio_version(b"not json").is_err());
+    }
+}
+''')
+# The classic Oof is a fixed Roblox package; keep fetching it from Roblox's CDN.
+replace_once(
+    "crates/rustudio-core/src/studio_content.rs",
+    'format!("{CDN}/{CLASSIC_OOF_PKG}")',
+    'format!("https://setup.rbxcdn.com/{CLASSIC_OOF_PKG}")',
 )
 
 # 3. host swap (same length, 10 bytes each)
