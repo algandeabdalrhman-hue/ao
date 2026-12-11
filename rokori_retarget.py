@@ -283,6 +283,26 @@ replace_once(
     "",
 )
 
+# Rokori's asset delivery answers 404 for v2/assetId on places, which blocked
+# Save (it reads the newest version first) and Open. Fall back to the v1 file
+# URL it uses for every other asset; the version stays unknown (0) there.
+replace_once(
+    ACC + "cloud.rs",
+    r'''            let code = v.pointer("/errors/0/code").and_then(|c| c.as_u64()).unwrap_or(status as u64);
+            let hint = match code {
+''',
+    r'''            let code = v.pointer("/errors/0/code").and_then(|c| c.as_u64()).unwrap_or(status as u64);
+            if code == 404 {
+                let query = version.map(|v| format!("&version={v}")).unwrap_or_default();
+                return Ok((
+                    version.unwrap_or(0),
+                    format!("{}/v1/asset/?id={place_id}{query}", self.ep.assetdelivery),
+                ));
+            }
+            let hint = match code {
+''',
+)
+
 # The classic Oof is a fixed Roblox package; keep fetching it from Roblox's CDN.
 replace_once(
     "crates/rustudio-core/src/studio_content.rs",
