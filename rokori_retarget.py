@@ -158,12 +158,20 @@ with open("crates/rustudio-core/src/studio_content.rs", "a", encoding="utf-8", n
     fh.write('''
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod rokori_version_tests {
-    use super::newest_studio_version;
+    use super::{newest_studio_version, package_root};
 
     #[test]
     fn picks_the_highest_studio_manifest() {
         let json = br#"{"files":[{"name":"RokoriVersion900-rbxPkgManifest.txt"},{"name":"RokoriStudioVersion742-rbxPkgManifest.txt"},{"name":"RokoriStudioVersion743-rbxPkgManifest.txt"},{"name":"RokoriStudioVersion9-content-avatar.zip"}]}"#;
         assert_eq!(newest_studio_version(json).unwrap(), "RokoriStudioVersion743");
+    }
+
+    #[test]
+    fn package_root_accepts_full_path_and_relative_entries() {
+        let root = std::path::Path::new("/r");
+        assert_eq!(package_root(root, "content/avatar", "content/avatar/x.rbxm"), root);
+        assert_eq!(package_root(root, "content/avatar", "x.rbxm"), root.join("content/avatar"));
+        assert_eq!(package_root(root, "content/avatar", "Content/Avatar/x.rbxm"), root);
     }
 
     #[test]
@@ -173,6 +181,79 @@ mod rokori_version_tests {
     }
 }
 ''')
+# Rokori's packages carry their full path inside the zip (content/avatar/...),
+# Roblox's are relative to the folder they unpack into. Accept both.
+SC_PATH = "crates/rustudio-core/src/studio_content.rs"
+replace_once(
+    SC_PATH,
+    "fn write_file(root: &Path, name: &str, data: &[u8]) -> Result<(), String> {",
+    r'''#[allow(dead_code)]
+/// Where a package entry goes: under `root` when the entry already starts with
+/// `sub/` (full-path packages), else under `root/sub` (relative packages).
+fn package_root(root: &Path, sub: &str, entry: &str) -> PathBuf {
+    let name = entry.replace('\\', "/").to_ascii_lowercase();
+    if name.starts_with(&format!("{}/", sub.to_ascii_lowercase())) {
+        root.to_path_buf()
+    } else {
+        root.join(sub)
+    }
+}
+
+fn write_file(root: &Path, name: &str, data: &[u8]) -> Result<(), String> {''',
+)
+replace_once(
+    SC_PATH,
+    "                write_file(&partial.join(sub), &e.name, &data)?;\n",
+    "                write_file(&package_root(&partial, sub, &e.name), &e.name, &data)?;\n",
+)
+replace_once(SC_PATH, '    let base = root.join("ExtraContent/LuaPackages");\n', "")
+replace_once(
+    SC_PATH,
+    "        write_file(&base, &e.name, &data)?;\n    }\n    has_lua_package_assets(root)",
+    '        write_file(&package_root(root, "ExtraContent/LuaPackages", &e.name), &e.name, &data)?;\n    }\n    has_lua_package_assets(root)',
+)
+replace_once(SC_PATH, "        let base = root.join(sub);\n", "")
+replace_once(
+    SC_PATH,
+    "            write_file(&base, &e.name, &data)?;\n        }\n    }\n    has_studio_ui_textures(root)",
+    "            write_file(&package_root(root, sub, &e.name), &e.name, &data)?;\n        }\n    }\n    has_studio_ui_textures(root)",
+)
+# Rokori ships Studio's UI content as one StudioContent.zip.
+replace_once(
+    SC_PATH,
+    '("studiocontent-textures.zip", "StudioContent/textures"),',
+    '("StudioContent.zip", "StudioContent"),',
+)
+replace_once(
+    SC_PATH,
+    r'''    // Publish the body last so the renderer can pick up the complete cube.
+    for kind in ["textures", "models"] {
+        let url = format!("{CDN}/{version}-studiocontent-{kind}.zip");
+        let bytes = get(agent, &url, None)?;
+        let zip = Zip::parse(&bytes).map_err(|e| format!("{url}: {e}"))?;
+        for entry in &zip.entries {
+            let Some((dir, file)) = entry.name.split_once(['\\', '/']) else { continue };
+            if dir != "ViewSelector" || file.is_empty() || file.contains(['\\', '/']) {
+                continue;
+            }
+            let data = zip.read(&bytes, entry).map_err(|e| format!("{url} {}: {e}", entry.name))?;
+            write_file(&root.join("StudioContent").join(kind), &entry.name, &data)?;
+        }
+    }
+''',
+    r'''    let url = format!("{CDN}/{version}-StudioContent.zip");
+    let bytes = get(agent, &url, None)?;
+    let zip = Zip::parse(&bytes).map_err(|e| format!("{url}: {e}"))?;
+    for entry in &zip.entries {
+        if entry.name.ends_with(['/', '\\']) {
+            continue;
+        }
+        let data = zip.read(&bytes, entry).map_err(|e| format!("{url} {}: {e}", entry.name))?;
+        write_file(&package_root(root, "StudioContent", &entry.name), &entry.name, &data)?;
+    }
+''',
+)
+
 # The classic Oof is a fixed Roblox package; keep fetching it from Roblox's CDN.
 replace_once(
     "crates/rustudio-core/src/studio_content.rs",
