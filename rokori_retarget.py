@@ -254,6 +254,35 @@ replace_once(
 ''',
 )
 
+# Rokori's place-upload operation finishes with a revisionId but may omit
+# `isPublished`. Treat a finished operation with a revision as confirmed; an
+# explicit mismatch is still an error.
+replace_once(
+    ACC + "cloud.rs",
+    r'''    if operation.pointer("/response/isPublished").and_then(Value::as_bool) != Some(published) {
+        return Err(Error::new(format!(
+            "Place Publishing: revision {version} did not confirm isPublished={published}"
+        )));
+    }
+    Ok(version)
+''',
+    r'''    if let Some(got) = operation.pointer("/response/isPublished").and_then(Value::as_bool) {
+        if got != published {
+            return Err(Error::new(format!(
+                "Place Publishing: revision {version} did not confirm isPublished={published} (answered {got})"
+            )));
+        }
+    }
+    Ok(version)
+''',
+)
+replace_once(
+    ACC + "cloud.rs",
+    r'''            (200, r#"{"done":true,"response":{"revisionId":72}}"#, "did not confirm isPublished=true"),
+''',
+    "",
+)
+
 # The classic Oof is a fixed Roblox package; keep fetching it from Roblox's CDN.
 replace_once(
     "crates/rustudio-core/src/studio_content.rs",
