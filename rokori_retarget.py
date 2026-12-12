@@ -112,11 +112,34 @@ replace_once(
     }
 ''',
 )
+# Rokori's asset delivery wants the login cookie on its own host (places and
+# private models answer 401 without it). It is sent only there, and one
+# redirect (to the CDN) is followed without it.
 replace_once(
     ACC + "session.rs",
     "        let response = self.get_bytes_response(location, false)?;\n",
-    "        let location = crate::api::absolute_asset_location(location);\n        let response = self.get_bytes_response(&location, false)?;\n",
+    "        let response = self.get_asset_response(location)?;\n",
     count=2,
+)
+replace_once(
+    ACC + "session.rs",
+    "    fn get_bytes_response(\n",
+    r'''    /// Downloads an asset-delivery `location`; see `absolute_asset_location`.
+    fn get_asset_response(&self, location: &str) -> Result<ureq::http::Response<ureq::Body>> {
+        let location = crate::api::absolute_asset_location(location);
+        let own_host = location.starts_with(&format!("{}/", crate::api::ASSET_DELIVERY_BASE));
+        let response = self.get_bytes_response(&location, own_host)?;
+        if own_host && matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+            if let Some(next) = response.headers().get("location").and_then(|v| v.to_str().ok()) {
+                let next = crate::api::absolute_asset_location(next);
+                return self.get_bytes_response(&next, false);
+            }
+        }
+        Ok(response)
+    }
+
+    fn get_bytes_response(
+''',
 )
 replace_once(
     ACC + "cloud.rs",
