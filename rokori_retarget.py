@@ -293,13 +293,62 @@ replace_once(
 ''',
     r'''            let code = v.pointer("/errors/0/code").and_then(|c| c.as_u64()).unwrap_or(status as u64);
             if code == 404 {
-                let query = version.map(|v| format!("&version={v}")).unwrap_or_default();
+                let query = version.filter(|v| *v > 0).map(|v| format!("&version={v}")).unwrap_or_default();
                 return Ok((
                     version.unwrap_or(0),
                     format!("{}/v1/asset/?id={place_id}{query}", self.ep.assetdelivery),
                 ));
             }
             let hint = match code {
+''',
+)
+
+# 0 means "Rokori did not tell us the newest place version": no conflict then.
+replace_once(
+    ACC + "cloud.rs",
+    "        if !overwrite && server != origin.version {\n",
+    "        if !overwrite && server != 0 && server != origin.version {\n",
+)
+# Rokori's chunked place upload answers "HTTP 400: Chunk 1 was not uploaded".
+# Its single-part upload works, so use it up to just under the 50 MiB form limit.
+replace_once(
+    ACC + "asset_upload.rs",
+    "pub(crate) const MULTIPART_THRESHOLD: usize = 7_340_032;",
+    "pub(crate) const MULTIPART_THRESHOLD: usize = 50_000_000;",
+)
+
+# Maps built on Roblox point at Roblox asset ids that Rokori does not have
+# (asset delivery answers NotFound). Try Roblox's public copy before giving up.
+# The host is split so the roblox.com -> rokori.com swap below leaves it alone.
+with open("crates/rustudio-core/src/studio_content.rs", "a", encoding="utf-8", newline="") as fh:
+    fh.write('''
+/// Roblox's public copy of an asset, for ids Rokori's asset delivery lacks.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn roblox_public_asset(id: u64) -> Option<Vec<u8>> {
+    let url = format!("{}/v1/asset/?id={id}", concat!("https://assetdelivery.", "rob", "lox.com"));
+    get(&agent(), &url, None).ok().filter(|bytes| !bytes.is_empty())
+}
+''')
+replace_once(
+    "crates/rustudio-core/src/assets.rs",
+    "                    let bytes = res.map_err(|error| download_error(a.id, error))?;\n                    write_cache_file(&cache_path(a), &bytes).map_err(|e| e.to_string())?;",
+    r'''                    let bytes = match res {
+                        Ok(bytes) => bytes,
+                        Err(error) => match crate::studio_content::roblox_public_asset(a.id) {
+                            Some(bytes) => bytes,
+                            None => return Err(download_error(a.id, error)),
+                        },
+                    };
+                    write_cache_file(&cache_path(a), &bytes).map_err(|e| e.to_string())?;''',
+)
+replace_once(
+    "crates/rustudio-core/src/assets.rs",
+    "    result.map_err(|error| download_error(id, error))\n}\n",
+    r'''    match result {
+        Ok(bytes) => Ok(bytes),
+        Err(error) => crate::studio_content::roblox_public_asset(id).ok_or_else(|| download_error(id, error)),
+    }
+}
 ''',
 )
 
