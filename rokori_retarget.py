@@ -19,10 +19,20 @@ def write(p, s):
         f.write(s)
 
 
+FAILED = []
+
+
 def replace_once(path, old, new, count=1):
-    s = read(path)
+    """Replace `old` exactly `count` times; a miss is recorded, not fatal, so one
+    run lists every anchor that moved in a newer Rustudio."""
+    try:
+        s = read(path)
+    except OSError as e:
+        FAILED.append(f"{path}: {e}")
+        return
     if s.count(old) != count:
-        sys.exit(f"anchor mismatch in {path}: expected {count}, found {s.count(old)}\n---\n{old}")
+        FAILED.append(f"anchor mismatch in {path}: expected {count}, found {s.count(old)}\n---\n{old}")
+        return
     write(path, s.replace(old, new))
 
 
@@ -377,3 +387,8 @@ for top in ("crates", "src", "plugins"):
                 total += n
                 files += 1
 print(f"rokori retarget: {total} host replacements in {files} files, relative-location fix applied")
+if FAILED:
+    print(f"\n{len(FAILED)} edit(s) did not apply:\n", file=sys.stderr)
+    for item in FAILED:
+        print(item + "\n", file=sys.stderr)
+    sys.exit(1)
