@@ -36,6 +36,31 @@ def replace_once(path, old, new, count=1):
     write(path, s.replace(old, new))
 
 
+def drop_line(path, line):
+    """Remove a line that became unused; fine if this Rustudio version lacks it."""
+    try:
+        s = read(path)
+    except OSError:
+        return
+    if s.count(line) == 1:
+        write(path, s.replace(line, ""))
+
+
+def replace_any(path, options):
+    """Apply the first (old, new) form that matches exactly once: the same edit
+    in the shape different Rustudio versions have. A miss is recorded."""
+    try:
+        s = read(path)
+    except OSError as e:
+        FAILED.append(f"{path}: {e}")
+        return
+    for old, new in options:
+        if s.count(old) == 1:
+            write(path, s.replace(old, new))
+            return
+    FAILED.append(f"no known form of this code in {path}; the last one tried was:\n---\n{options[-1][0]}")
+
+
 # 1. relative-location fix (before the host swap, so its constant is swapped too)
 HELPER = '''
 /// Host that a relative asset `location` (`/v1/asset/?id=N`) belongs to.
@@ -211,32 +236,89 @@ fn package_root(root: &Path, sub: &str, entry: &str) -> PathBuf {
 
 fn write_file(root: &Path, name: &str, data: &[u8]) -> Result<(), String> {''',
 )
-replace_once(
+# The extraction code differs between Rustudio versions: each edit lists the
+# form it takes in 0.11 first, then in 0.10.
+replace_any(
     SC_PATH,
-    "                write_file(&partial.join(sub), &e.name, &data)?;\n",
-    "                write_file(&package_root(&partial, sub, &e.name), &e.name, &data)?;\n",
+    [
+        (
+            '            write_file(&target_dir, &e.name, &data)\n        })?;\n        std::fs::write(&marker, b"ok")',
+            '            write_file(&package_root(&stage, sub, &e.name), &e.name, &data)\n        })?;\n        std::fs::write(&marker, b"ok")',
+        ),
+        (
+            "                write_file(&partial.join(sub), &e.name, &data)?;\n",
+            "                write_file(&package_root(&partial, sub, &e.name), &e.name, &data)?;\n",
+        ),
+    ],
 )
-replace_once(SC_PATH, '    let base = root.join("ExtraContent/LuaPackages");\n', "")
-replace_once(
+replace_any(
     SC_PATH,
-    "        write_file(&base, &e.name, &data)?;\n    }\n    has_lua_package_assets(root)",
-    '        write_file(&package_root(root, "ExtraContent/LuaPackages", &e.name), &e.name, &data)?;\n    }\n    has_lua_package_assets(root)',
+    [
+        (
+            "        write_file(&base, &e.name, &data)\n    })?;\n    has_lua_package_assets(root)",
+            '        write_file(&package_root(root, "ExtraContent/LuaPackages", &e.name), &e.name, &data)\n    })?;\n    has_lua_package_assets(root)',
+        ),
+        (
+            "        write_file(&base, &e.name, &data)?;\n    }\n    has_lua_package_assets(root)",
+            '        write_file(&package_root(root, "ExtraContent/LuaPackages", &e.name), &e.name, &data)?;\n    }\n    has_lua_package_assets(root)',
+        ),
+    ],
 )
-replace_once(SC_PATH, "        let base = root.join(sub);\n", "")
-replace_once(
+replace_any(
     SC_PATH,
-    "            write_file(&base, &e.name, &data)?;\n        }\n    }\n    has_studio_ui_textures(root)",
-    "            write_file(&package_root(root, sub, &e.name), &e.name, &data)?;\n        }\n    }\n    has_studio_ui_textures(root)",
+    [
+        (
+            "            write_file(&base, &e.name, &data)\n        })?;\n    }\n    has_studio_ui_textures(root)",
+            "            write_file(&package_root(root, sub, &e.name), &e.name, &data)\n        })?;\n    }\n    has_studio_ui_textures(root)",
+        ),
+        (
+            "            write_file(&base, &e.name, &data)?;\n        }\n    }\n    has_studio_ui_textures(root)",
+            "            write_file(&package_root(root, sub, &e.name), &e.name, &data)?;\n        }\n    }\n    has_studio_ui_textures(root)",
+        ),
+    ],
 )
+drop_line(SC_PATH, "        let target_dir = stage.join(sub);\n")
+drop_line(SC_PATH, '    let base = root.join("ExtraContent/LuaPackages");\n')
+drop_line(SC_PATH, "        let base = root.join(sub);\n")
 # Rokori ships Studio's UI content as one StudioContent.zip.
 replace_once(
     SC_PATH,
     '("studiocontent-textures.zip", "StudioContent/textures"),',
     '("StudioContent.zip", "StudioContent"),',
 )
-replace_once(
+replace_any(
     SC_PATH,
-    r'''    // Publish the body last so the renderer can pick up the complete cube.
+    [
+        (
+            r'''    // Publish the body last so the renderer can pick up the complete cube.
+    for kind in ["textures", "models"] {
+        let url = format!("{CDN}/{version}-studiocontent-{kind}.zip");
+        let tmp = root.join(format!(".studiocontent-{kind}-{}.zip.part", std::process::id()));
+        extract_remote_zip(agent, &url, tmp, &url, false, |entry, file| {
+            let Some((dir, fname)) = entry.name.split_once(['\\', '/']) else { return Ok(()) };
+            if dir != "ViewSelector" || fname.is_empty() || fname.contains(['\\', '/']) {
+                return Ok(());
+            }
+            let data = Zip::read_entry_from_file(file, entry)
+                .map_err(|e| format!("{url} {}: {e}", entry.name))?;
+            write_file(&root.join("StudioContent").join(kind), &entry.name, &data)
+        })?;
+    }
+''',
+            r'''    let url = format!("{CDN}/{version}-StudioContent.zip");
+    let tmp = root.join(format!(".StudioContent-{}.zip.part", std::process::id()));
+    extract_remote_zip(agent, &url, tmp, &url, false, |entry, file| {
+        if entry.name.ends_with(['/', '\\']) {
+            return Ok(());
+        }
+        let data = Zip::read_entry_from_file(file, entry)
+            .map_err(|e| format!("{url} {}: {e}", entry.name))?;
+        write_file(&package_root(root, "StudioContent", &entry.name), &entry.name, &data)
+    })?;
+''',
+        ),
+        (
+            r'''    // Publish the body last so the renderer can pick up the complete cube.
     for kind in ["textures", "models"] {
         let url = format!("{CDN}/{version}-studiocontent-{kind}.zip");
         let bytes = get(agent, &url, None)?;
@@ -251,7 +333,7 @@ replace_once(
         }
     }
 ''',
-    r'''    let url = format!("{CDN}/{version}-StudioContent.zip");
+            r'''    let url = format!("{CDN}/{version}-StudioContent.zip");
     let bytes = get(agent, &url, None)?;
     let zip = Zip::parse(&bytes).map_err(|e| format!("{url}: {e}"))?;
     for entry in &zip.entries {
@@ -262,6 +344,8 @@ replace_once(
         write_file(&package_root(root, "StudioContent", &entry.name), &entry.name, &data)?;
     }
 ''',
+        ),
+    ],
 )
 
 # Rokori's place-upload operation finishes with a revisionId but may omit
