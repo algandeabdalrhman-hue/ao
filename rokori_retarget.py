@@ -469,6 +469,27 @@ replace_once(
 ''',
 )
 
+# The official Rokori app loads models and GUI images by plain id
+# (/v1/asset/?id=N, with the login). When Rokori's batch lookup refuses an id,
+# ask for it that way before falling back to Roblox's public copy.
+replace_once(
+    "crates/rustudio-core/src/assets.rs",
+    "    match batch_location(&AUTH_BATCH_GATE, &AUTH_BATCHER, a, |items| d.resolve_asset_batch(items))? {\n",
+    r'''    let resolved = match batch_location(&AUTH_BATCH_GATE, &AUTH_BATCHER, a, |items| d.resolve_asset_batch(items)) {
+        Ok(resolved) => resolved,
+        Err(error @ AssetDownloadError::Transient { .. }) => return Err(error),
+        Err(error) => {
+            let direct = match a.version {
+                Some(v) => format!("/v1/asset/?id={}&version={v}", a.id),
+                None => format!("/v1/asset/?id={}", a.id),
+            };
+            return CDN_DOWNLOADS.retry(|| d.download_asset_location(a.id, &direct)).map_err(|_| error);
+        }
+    };
+    match resolved {
+''',
+)
+
 # The classic Oof is a fixed Roblox package; keep fetching it from Roblox's CDN.
 replace_once(
     "crates/rustudio-core/src/studio_content.rs",
