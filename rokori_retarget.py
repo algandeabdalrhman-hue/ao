@@ -490,6 +490,61 @@ replace_once(
 ''',
 )
 
+# Places made on Roblox name their assets with roblox.com URLs (and the host
+# swap below would make the parsers recognise only rokori.com ones, so every
+# such mesh and texture became "not a local or cloud asset id"). Treat the old
+# host as the new one wherever content URLs are read. The old host is written
+# split so the swap leaves it alone.
+AS_PATH = "crates/rustudio-core/src/assets.rs"
+replace_once(
+    AS_PATH,
+    "pub fn asset_ref(content: &str) -> Option<AssetRef> {\n    let s = content.trim();\n",
+    r'''/// Places made on Roblox name assets by roblox.com URLs; read them as Rokori's.
+/// Both hosts are 10 bytes, so offsets into the result stay valid.
+fn legacy_host_to_rokori(s: &str) -> String {
+    s.replace(concat!("rob", "lox.com"), "rokori.com")
+}
+
+pub fn asset_ref(content: &str) -> Option<AssetRef> {
+    let s = legacy_host_to_rokori(content.trim());
+    let s = s.as_str();
+''',
+)
+replace_once(
+    AS_PATH,
+    "    let lower = uri.trim().to_ascii_lowercase();\n    if let Some(rest) = lower.strip_prefix(\"rbxassetid://\") {",
+    "    let lower = legacy_host_to_rokori(uri.trim()).to_ascii_lowercase();\n    if let Some(rest) = lower.strip_prefix(\"rbxassetid://\") {",
+)
+replace_once(
+    AS_PATH,
+    's.contains("roblox.com/asset")',
+    '(s.contains("roblox.com/asset") || s.contains(concat!("rob", "lox.com/asset")))',
+)
+replace_once(
+    AS_PATH,
+    '    let host = authority.split(\':\').next().unwrap_or("").to_ascii_lowercase();\n    if host != "roblox.com"',
+    '    let host = legacy_host_to_rokori(authority.split(\':\').next().unwrap_or("")).to_ascii_lowercase();\n    if host != "roblox.com"',
+)
+with open(AS_PATH, "a", encoding="utf-8", newline="") as fh:
+    fh.write('''
+#[cfg(test)]
+mod rokori_legacy_url_tests {
+    use super::*;
+
+    #[test]
+    fn roblox_urls_in_places_resolve_to_asset_ids() {
+        for url in [
+            concat!("http://www.rob", "lox.com/asset/?id=987"),
+            concat!("https://www.rob", "lox.com//asset/?id=987#partcolor"),
+            concat!("http://rob", "lox.com/asset/?id=987"),
+            concat!("http://www.rob", "lox.com/Asset/?ID=987"),
+        ] {
+            assert_eq!(asset_ref(url), Some(AssetRef { id: 987, version: None }), "{url}");
+        }
+    }
+}
+''')
+
 # The classic Oof is a fixed Roblox package; keep fetching it from Roblox's CDN.
 replace_once(
     "crates/rustudio-core/src/studio_content.rs",
