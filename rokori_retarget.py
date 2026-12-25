@@ -69,6 +69,16 @@ pub const ASSET_DELIVERY_BASE: &str = "https://assetdelivery.roblox.com";
 
 /// Makes an asset-delivery `location` an absolute URL: absolute URLs pass
 /// through, a path gets `ASSET_DELIVERY_BASE` in front.
+/// The website host, which also serves `/asset/?id=N` downloads.
+pub const WWW_BASE: &str = "https://www.roblox.com";
+
+/// True for URLs on Rokori's own asset hosts, the only ones that get the login.
+pub fn is_own_asset_host(url: &str) -> bool {
+    [ASSET_DELIVERY_BASE, WWW_BASE]
+        .iter()
+        .any(|base| url.strip_prefix(base).is_some_and(|rest| rest.starts_with('/')))
+}
+
 pub fn absolute_asset_location(location: &str) -> String {
     if location.starts_with("http://") || location.starts_with("https://") {
         location.to_string()
@@ -125,17 +135,39 @@ replace_once(
     ACC + "session.rs",
     "    fn get_bytes_response(\n",
     r'''    /// Downloads an asset-delivery `location`; see `absolute_asset_location`.
+    /// The login goes only to Rokori's own hosts; redirects (to its CDN) are
+    /// followed by hand, without it. A refused place or private asset is asked
+    /// for once more through the website's `/asset/?id=N` route.
     fn get_asset_response(&self, location: &str) -> Result<ureq::http::Response<ureq::Body>> {
-        let location = crate::api::absolute_asset_location(location);
-        let own_host = location.starts_with(&format!("{}/", crate::api::ASSET_DELIVERY_BASE));
-        let response = self.get_bytes_response(&location, own_host)?;
-        if own_host && matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
-            if let Some(next) = response.headers().get("location").and_then(|v| v.to_str().ok()) {
-                let next = crate::api::absolute_asset_location(next);
-                return self.get_bytes_response(&next, false);
+        let mut url = crate::api::absolute_asset_location(location);
+        let mut tried_site = false;
+        let mut response = self.get_bytes_response(&url, crate::api::is_own_asset_host(&url))?;
+        for _ in 0..4 {
+            let status = response.status().as_u16();
+            let own_host = crate::api::is_own_asset_host(&url);
+            if matches!(status, 301 | 302 | 303 | 307 | 308) {
+                let next = response.headers().get("location").and_then(|v| v.to_str().ok());
+                let Some(next) = next else { break };
+                url = crate::api::absolute_asset_location(next);
+                response = self.get_bytes_response(&url, crate::api::is_own_asset_host(&url))?;
+            } else if own_host && !tried_site && matches!(status, 401 | 403) {
+                let prefix = format!("{}/v1/asset/", crate::api::ASSET_DELIVERY_BASE);
+                let Some(query) = url.strip_prefix(&prefix) else { break };
+                tried_site = true;
+                url = format!("{}/asset/{query}", crate::api::WWW_BASE);
+                response = self.get_bytes_response(&url, true)?;
+            } else {
+                break;
             }
         }
         Ok(response)
+    }
+
+    /// Like `get_asset_response`, as status and body.
+    pub fn fetch_asset_bytes(&self, location: &str) -> Result<(u16, Vec<u8>)> {
+        let response = self.get_asset_response(location)?;
+        let status = response.status().as_u16();
+        Ok((status, Self::read_bytes(response)?))
     }
 
     fn get_bytes_response(
@@ -369,6 +401,20 @@ replace_any(
 ''',
         ),
     ],
+)
+
+# Opening a place downloaded the file without the login (a different code path
+# from the other asset downloads), so Rokori answered 401. Send it the same way,
+# and put the first part of the answer in the error.
+replace_once(
+    ACC + "cloud.rs",
+    "        let (status, bytes) = self.session.fetch_bytes(&location, false)?;\n        if !(200..300).contains(&status) {\n            return Err(Error(format!(\"place {place_id}: download answered HTTP {status}\")));\n        }\n",
+    r'''        let (status, bytes) = self.session.fetch_asset_bytes(&location)?;
+        if !(200..300).contains(&status) {
+            let answer = String::from_utf8_lossy(&bytes[..bytes.len().min(160)]).replace('\n', " ");
+            return Err(Error(format!("place {place_id}: download answered HTTP {status}: {answer}")));
+        }
+''',
 )
 
 # Rokori's place-upload operation finishes with a revisionId but may omit
