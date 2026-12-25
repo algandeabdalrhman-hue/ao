@@ -30,10 +30,21 @@ def replace_once(path, old, new, count=1):
     except OSError as e:
         FAILED.append(f"{path}: {e}")
         return
-    if s.count(old) != count:
+    allowed = count if isinstance(count, tuple) else (count,)
+    if s.count(old) not in allowed:
         FAILED.append(f"anchor mismatch in {path}: expected {count}, found {s.count(old)}\n---\n{old}")
         return
     write(path, s.replace(old, new))
+
+
+def replace_if_present(path, old, new):
+    """For an edit that only some Rustudio versions need."""
+    try:
+        s = read(path)
+    except OSError:
+        return
+    if old in s:
+        write(path, s.replace(old, new))
 
 
 def drop_line(path, line):
@@ -129,7 +140,14 @@ replace_once(
     ACC + "session.rs",
     "        let response = self.get_bytes_response(location, false)?;\n",
     "        let response = self.get_asset_response(location)?;\n",
-    count=2,
+    count=(1, 2),
+)
+# 0.11's single-asset download resolves a descriptor whose location may be a
+# path on Rokori's asset host; give it the same login-aware download.
+replace_if_present(
+    ACC + "session.rs",
+    "        let response = self.get_bytes_response(&location, false)?;\n        if let Some(error) = AssetDownloadError::transient_response(asset_id, \"download\", &response) {",
+    "        let response = self.get_asset_response(&location)?;\n        if let Some(error) = AssetDownloadError::transient_response(asset_id, \"download\", &response) {",
 )
 replace_once(
     ACC + "session.rs",
