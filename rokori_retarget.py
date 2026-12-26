@@ -3,6 +3,7 @@
 relative asset-delivery locations absolute. Run from the repo root.
 Fails loudly (non-zero exit) if an expected anchor is missing."""
 import os
+import shutil
 import sys
 
 OLD, NEW = b"roblox.com", b"rokori.com"
@@ -608,6 +609,35 @@ mod rokori_legacy_url_tests {
     }
 }
 ''')
+
+# Shared with Me: Rokori refuses the Team Create search (HTTP 403 "Authorization
+# has been denied"), so nothing can be listed. Show an empty list, not an error.
+replace_once(
+    ACC + "cloud.rs",
+    '            let v = self.get_json(&url, "apis.roblox.com/universes/v1/search (shared)")?;\n',
+    '''            let v = match self.get_json(&url, "apis.roblox.com/universes/v1/search (shared)") {
+                Ok(v) => v,
+                Err(e) if page == 0 && format!("{e}").contains("HTTP 40") => break,
+                Err(e) => return Err(e),
+            };
+''',
+)
+
+# App name on the Home Screen. The product and executable keep their names, so
+# the build's own checks (Payload/Rustudio.app/Rustudio) still pass.
+replace_once(
+    "tools/ios/Info.plist",
+    "\t<key>CFBundleDisplayName</key>\n\t<string>Rustudio</string>",
+    "\t<key>CFBundleDisplayName</key>\n\t<string>Rokori Studio</string>",
+)
+
+# App icon: bundle.sh builds the icon set from assets/icons/rustudio-1024.png.
+_icon = os.path.join(os.path.dirname(os.path.abspath(__file__)), "rokori-icon-1024.png")
+if os.path.exists(_icon) and os.path.isdir("assets/icons"):
+    shutil.copyfile(_icon, "assets/icons/rustudio-1024.png")
+    print("rokori retarget: app icon replaced")
+else:
+    print("rokori retarget: rokori-icon-1024.png not found next to the script, keeping Rustudio's icon")
 
 # The classic Oof is a fixed Roblox package; keep fetching it from Roblox's CDN.
 replace_once(
