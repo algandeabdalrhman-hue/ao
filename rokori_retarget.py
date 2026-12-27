@@ -38,6 +38,16 @@ def replace_once(path, old, new, count=1):
     write(path, s.replace(old, new))
 
 
+def replace_all_if_present(path, old, new):
+    """Replace every occurrence; fine if this Rustudio version has none."""
+    try:
+        s = read(path)
+    except OSError:
+        return
+    if old in s:
+        write(path, s.replace(old, new))
+
+
 def replace_if_present(path, old, new):
     """For an edit that only some Rustudio versions need."""
     try:
@@ -638,6 +648,37 @@ if os.path.exists(_icon) and os.path.isdir("assets/icons"):
     print("rokori retarget: app icon replaced")
 else:
     print("rokori retarget: rokori-icon-1024.png not found next to the script, keeping Rustudio's icon")
+
+# The Shared tab calls the generic experiences search with creatorType=Team,
+# which Rokori refuses (HTTP 403). Show an empty list for that tab instead.
+replace_if_present(
+    ACC + "cloud.rs",
+    '        let v = self.get_json(&url, "apis.roblox.com/universes/v1/search")?;\n',
+    '''        let v = match self.get_json(&url, "apis.roblox.com/universes/v1/search") {
+            Ok(v) => v,
+            Err(e) if matches!(src, ExperienceSource::Shared) && format!("{e}").contains("HTTP 40") => {
+                return Ok((Vec::new(), false));
+            }
+            Err(e) => return Err(e),
+        };
+''',
+)
+
+# In-app logo (top-left corner, onboarding): the app embeds two PNGs, a 256px
+# one and a 64px December one. Use Rokori's logo for both, and its name.
+_here = os.path.dirname(os.path.abspath(__file__))
+for _name, _target in [
+    ("rokori-logo-256.png", "assets/icons/rustudio-256.png"),
+    ("rokori-logo-64.png", "assets/icons/rustudio-christmas-64.png"),
+]:
+    _src = os.path.join(_here, _name)
+    if os.path.exists(_src) and os.path.isdir("assets/icons"):
+        shutil.copyfile(_src, _target)
+        print(f"rokori retarget: {_target} replaced")
+    else:
+        print(f"rokori retarget: {_name} not found next to the script, keeping Rustudio's logo")
+for _file in ("src/start_page.rs", "src/start_page/mobile.rs"):
+    replace_all_if_present(_file, 'RichText::new("rustudio")', 'RichText::new("Rokori Studio")')
 
 # The classic Oof is a fixed Roblox package; keep fetching it from Roblox's CDN.
 replace_once(
