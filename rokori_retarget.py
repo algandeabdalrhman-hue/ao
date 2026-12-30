@@ -642,12 +642,16 @@ replace_once(
 )
 
 # App icon: bundle.sh builds the icon set from assets/icons/rustudio-1024.png.
-_icon = os.path.join(os.path.dirname(os.path.abspath(__file__)), "rokori-icon-1024.png")
+_here = os.path.dirname(os.path.abspath(__file__))
+_icon = os.path.join(_here, "rokori-icon-1024.png")
 if os.path.exists(_icon) and os.path.isdir("assets/icons"):
     shutil.copyfile(_icon, "assets/icons/rustudio-1024.png")
     print("rokori retarget: app icon replaced")
 else:
-    print("rokori retarget: rokori-icon-1024.png not found next to the script, keeping Rustudio's icon")
+    FAILED.append(
+        f"rokori-icon-1024.png not found next to the script ({_here}); it has: {sorted(os.listdir(_here))}. "
+        "Upload it to the top level of the repo."
+    )
 
 # The Shared tab calls the generic experiences search with creatorType=Team,
 # which Rokori refuses (HTTP 403). Show an empty list for that tab instead.
@@ -676,7 +680,10 @@ for _name, _target in [
         shutil.copyfile(_src, _target)
         print(f"rokori retarget: {_target} replaced")
     else:
-        print(f"rokori retarget: {_name} not found next to the script, keeping Rustudio's logo")
+        FAILED.append(
+            f"{_name} not found next to the script ({_here}); it has: {sorted(os.listdir(_here))}. "
+            "Upload it to the top level of the repo."
+        )
 for _file in ("src/start_page.rs", "src/start_page/mobile.rs"):
     replace_all_if_present(_file, 'RichText::new("rustudio")', 'RichText::new("Rokori Studio")')
 
